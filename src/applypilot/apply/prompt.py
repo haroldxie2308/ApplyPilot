@@ -416,9 +416,14 @@ If CapSolver genuinely failed (errorId > 0):
 4. All else fails -> Output RESULT:CAPTCHA."""
 
 
-def build_prompt(job: dict, tailored_resume: str,
-                 cover_letter: str | None = None,
-                 dry_run: bool = False) -> str:
+def build_prompt(
+    job: dict,
+    resume_text: str,
+    cover_letter: str | None = None,
+    dry_run: bool = False,
+    resume_source_path: str | Path | None = None,
+    resume_label: str = "tailored resume",
+) -> str:
     """Build the full instruction prompt for the apply agent.
 
     Loads the user profile and search config internally. All personal data
@@ -427,9 +432,11 @@ def build_prompt(job: dict, tailored_resume: str,
     Args:
         job: Job dict from the database (must have url, title, site,
              application_url, fit_score, tailored_resume_path).
-        tailored_resume: Plain-text content of the tailored resume.
+        resume_text: Plain-text content of the resume to use for application.
         cover_letter: Optional plain-text cover letter content.
         dry_run: If True, tell the agent not to click Submit.
+        resume_source_path: PDF/TXT/TEX source to upload for the resume.
+        resume_label: Human-readable label for the resume source.
 
     Returns:
         Complete prompt string for the AI agent.
@@ -439,21 +446,26 @@ def build_prompt(job: dict, tailored_resume: str,
     personal = profile["personal"]
 
     # --- Resolve resume PDF path ---
-    resume_path = job.get("tailored_resume_path")
-    if not resume_path:
-        raise ValueError(f"No tailored resume for job: {job.get('title', 'unknown')}")
+    source_str = str(resume_source_path or job.get("tailored_resume_path") or "").strip()
+    if not source_str:
+        raise ValueError(f"No resume source available for job: {job.get('title', 'unknown')}")
+    source_path = Path(source_str).expanduser()
+    if not source_path.exists():
+        raise ValueError(f"Resume source not found: {source_path}")
 
-    src_pdf = Path(resume_path).with_suffix(".pdf").resolve()
-    if not src_pdf.exists():
-        raise ValueError(f"Resume PDF not found: {src_pdf}")
-
-    # Copy to a clean filename for upload (recruiters see the filename)
+    # Copy/convert to a clean filename for upload (recruiters see the filename)
     full_name = personal["full_name"]
     name_slug = full_name.replace(" ", "_")
     dest_dir = config.APPLY_WORKER_DIR / "current"
     dest_dir.mkdir(parents=True, exist_ok=True)
     upload_pdf = dest_dir / f"{name_slug}_Resume.pdf"
-    shutil.copy(str(src_pdf), str(upload_pdf))
+    if source_path.suffix.lower() == ".pdf":
+        shutil.copy(str(source_path), str(upload_pdf))
+    elif source_path.suffix.lower() in (".txt", ".tex"):
+        from applypilot.scoring.pdf import convert_to_pdf
+        convert_to_pdf(source_path, upload_pdf)
+    else:
+        raise ValueError(f"Unsupported resume source: {source_path.suffix}")
     pdf_path = str(upload_pdf)
 
     # --- Cover letter handling ---
@@ -510,7 +522,12 @@ def build_prompt(job: dict, tailored_resume: str,
     if dry_run:
         submit_instruction = "IMPORTANT: Do NOT click the final Submit/Apply button. Review the form, verify all fields, then output RESULT:APPLIED with a note that this was a dry run."
     else:
-        submit_instruction = "BEFORE clicking Submit/Apply, take a snapshot and review EVERY field on the page. Verify all data matches the APPLICANT PROFILE and TAILORED RESUME -- name, email, phone, location, work auth, resume uploaded, cover letter if applicable. If anything is wrong or missing, fix it FIRST. Only click Submit after confirming everything is correct."
+        submit_instruction = (
+            "BEFORE clicking Submit/Apply, take a snapshot and review EVERY field on the page. "
+            f"Verify all data matches the APPLICANT PROFILE and {resume_label.upper()} -- "
+            "name, email, phone, location, work auth, resume uploaded, cover letter if applicable. "
+            "If anything is wrong or missing, fix it FIRST. Only click Submit after confirming everything is correct."
+        )
 
     prompt = f"""You are an autonomous job application agent. Your ONE mission: get this candidate an interview. You have all the information and tools. Think strategically. Act decisively. Submit the application.
 
@@ -524,8 +541,8 @@ Fit Score: {job.get('fit_score', 'N/A')}/10
 Resume PDF (upload this): {pdf_path}
 Cover Letter PDF (upload if asked): {cl_upload_path or "N/A"}
 
-== RESUME TEXT (use when filling text fields) ==
-{tailored_resume}
+== RESUME TEXT ({resume_label.upper()}) (use when filling text fields) ==
+{resume_text}
 
 == COVER LETTER TEXT (paste if text field, upload PDF if file field) ==
 {cl_display}

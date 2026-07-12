@@ -11,6 +11,7 @@ from rich.table import Table
 
 from applypilot import __version__
 from applypilot.agent import get_agent_backend, codex_login_ok
+from applypilot.resume import load_resume_text
 
 logging.basicConfig(
     level=logging.INFO,
@@ -150,6 +151,7 @@ def apply(
     min_score: int = typer.Option(7, "--min-score", help="Minimum fit score for job selection."),
     model: Optional[str] = typer.Option(None, "--model", "-m", help="Agent model name. Defaults depend on backend."),
     agent: str = typer.Option("auto", "--agent", help="Auto-apply backend: auto, claude, or codex."),
+    tailor: bool = typer.Option(True, "--tailor/--no-tailor", help="Tailor resumes before applying. Disable to use the base resume."),
     continuous: bool = typer.Option(False, "--continuous", "-c", help="Run forever, polling for new jobs."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview actions without submitting."),
     headless: bool = typer.Option(False, "--headless", help="Run browsers in headless mode."),
@@ -204,17 +206,24 @@ def apply(
         )
         raise typer.Exit(code=1)
 
-    # Check 3: Tailored resumes exist (skip for --gen with --url)
-    if not (gen and url):
-        conn = get_connection()
-        ready = conn.execute(
-            "SELECT COUNT(*) FROM jobs WHERE tailored_resume_path IS NOT NULL AND applied_at IS NULL"
-        ).fetchone()[0]
-        if ready == 0:
-            console.print(
-                "[red]No tailored resumes ready.[/red]\n"
-                "Run [bold]applypilot run score tailor[/bold] first to prepare applications."
-            )
+    # Check 3: Resume source availability
+    if tailor:
+        if not (gen and url):
+            conn = get_connection()
+            ready = conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE tailored_resume_path IS NOT NULL AND applied_at IS NULL"
+            ).fetchone()[0]
+            if ready == 0:
+                console.print(
+                    "[red]No tailored resumes ready.[/red]\n"
+                    "Run [bold]applypilot run score tailor[/bold] first to prepare applications."
+                )
+                raise typer.Exit(code=1)
+    else:
+        try:
+            load_resume_text()
+        except FileNotFoundError as exc:
+            console.print(f"[red]Base resume not found.[/red] {exc}")
             raise typer.Exit(code=1)
 
     if gen:
@@ -223,7 +232,13 @@ def apply(
         if not target:
             console.print("[red]--gen requires --url to specify which job.[/red]")
             raise typer.Exit(code=1)
-        prompt_file = gen_prompt(target, min_score=min_score, model=backend.model, agent=backend.name)
+        prompt_file = gen_prompt(
+            target,
+            min_score=min_score,
+            model=backend.model,
+            agent=backend.name,
+            require_tailored=tailor,
+        )
         if not prompt_file:
             console.print("[red]No matching job found for that URL.[/red]")
             raise typer.Exit(code=1)
@@ -261,6 +276,7 @@ def apply(
         continuous=continuous,
         workers=workers,
         agent=backend.name,
+        require_tailored=tailor,
     )
 
 

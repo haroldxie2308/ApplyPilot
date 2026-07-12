@@ -37,6 +37,7 @@ from applypilot.apply.dashboard import (
     init_worker, update_state, add_event, get_state,
     render_full, get_totals,
 )
+from applypilot.resume import load_resume_text
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,7 @@ def _make_codex_overrides(cdp_port: int) -> list[str]:
 # ---------------------------------------------------------------------------
 
 def acquire_job(target_url: str | None = None, min_score: int = 7,
-                worker_id: int = 0) -> dict | None:
+                worker_id: int = 0, require_tailored: bool = True) -> dict | None:
     """Atomically acquire the next job to apply to.
 
     Args:
@@ -112,15 +113,16 @@ def acquire_job(target_url: str | None = None, min_score: int = 7,
 
         if target_url:
             like = f"%{target_url.split('?')[0].rstrip('/')}%"
+            tailored_clause = "AND tailored_resume_path IS NOT NULL" if require_tailored else ""
             row = conn.execute("""
                 SELECT url, title, site, application_url, tailored_resume_path,
                        fit_score, location, full_description, cover_letter_path
                 FROM jobs
                 WHERE (url = ? OR application_url = ? OR application_url LIKE ? OR url LIKE ?)
-                  AND tailored_resume_path IS NOT NULL
                   AND apply_status != 'in_progress'
+                  {tailored_clause}
                 LIMIT 1
-            """, (target_url, target_url, like, like)).fetchone()
+            """.format(tailored_clause=tailored_clause), (target_url, target_url, like, like)).fetchone()
         else:
             blocked_sites, blocked_patterns = _load_blocked()
             # Build parameterized filters to avoid SQL injection
@@ -134,11 +136,13 @@ def acquire_job(target_url: str | None = None, min_score: int = 7,
             if blocked_patterns:
                 url_clauses = " ".join("AND url NOT LIKE ?" for _ in blocked_patterns)
                 params.extend(blocked_patterns)
+            tailored_clause = "AND tailored_resume_path IS NOT NULL" if require_tailored else ""
             row = conn.execute(f"""
                 SELECT url, title, site, application_url, tailored_resume_path,
                        fit_score, location, full_description, cover_letter_path
                 FROM jobs
-                WHERE tailored_resume_path IS NOT NULL
+                WHERE 1=1
+                  {tailored_clause}
                   AND (apply_status IS NULL OR apply_status = 'failed')
                   AND (apply_attempts IS NULL OR apply_attempts < ?)
                   AND fit_score >= ?
@@ -213,30 +217,61 @@ def release_lock(url: str) -> None:
     conn.commit()
 
 
+def _resolve_resume_artifacts(job: dict, require_tailored: bool) -> tuple[str, Path, str]:
+    """Return resume text, source path, and label for the current apply mode."""
+    if require_tailored:
+        resume_path = job.get("tailored_resume_path")
+        if not resume_path:
+            raise ValueError(f"No tailored resume for job: {job.get('title', 'unknown')}")
+
+        src_txt = Path(resume_path).with_suffix(".txt")
+        if not src_txt.exists():
+            raise FileNotFoundError(f"Tailored resume text not found: {src_txt}")
+
+        src_pdf = Path(resume_path).with_suffix(".pdf")
+        if not src_pdf.exists():
+            raise FileNotFoundError(f"Tailored resume PDF not found: {src_pdf}")
+
+        return src_txt.read_text(encoding="utf-8"), src_txt, "tailored resume"
+
+    resume_text = load_resume_text()
+    if config.RESUME_PATH.exists():
+        return resume_text, config.RESUME_PATH, "base resume"
+    if config.RESUME_TEX_PATH.exists():
+        return resume_text, config.RESUME_TEX_PATH, "base resume"
+    raise FileNotFoundError(
+        "Base resume text not found. Add a resume.txt or resume.tex so ApplyPilot can fill form fields."
+    )
+
+
 # ---------------------------------------------------------------------------
 # Utility modes (--gen, --mark-applied, --mark-failed, --reset-failed)
 # ---------------------------------------------------------------------------
 
 def gen_prompt(target_url: str, min_score: int = 7,
                model: str = "sonnet", worker_id: int = 0,
-               agent: str | None = None) -> Path | None:
+               agent: str | None = None,
+               require_tailored: bool = True) -> Path | None:
     """Generate a prompt file and print the agent CLI command for manual debugging.
 
     Returns:
         Path to the generated prompt file, or None if no job found.
     """
-    job = acquire_job(target_url=target_url, min_score=min_score, worker_id=worker_id)
+    job = acquire_job(target_url=target_url, min_score=min_score, worker_id=worker_id,
+                      require_tailored=require_tailored)
     if not job:
         return None
 
-    # Read resume text
-    resume_path = job.get("tailored_resume_path")
-    txt_path = Path(resume_path).with_suffix(".txt") if resume_path else None
-    resume_text = ""
-    if txt_path and txt_path.exists():
-        resume_text = txt_path.read_text(encoding="utf-8")
+    resume_text, resume_source_path, resume_label = _resolve_resume_artifacts(
+        job, require_tailored=require_tailored
+    )
 
-    prompt = prompt_mod.build_prompt(job=job, tailored_resume=resume_text)
+    prompt = prompt_mod.build_prompt(
+        job=job,
+        resume_text=resume_text,
+        resume_source_path=resume_source_path,
+        resume_label=resume_label,
+    )
 
     # Release the lock so the job stays available
     release_lock(job["url"])
@@ -391,7 +426,8 @@ def _build_agent_command(
 
 def run_job(job: dict, port: int, worker_id: int = 0,
             model: str = "sonnet", dry_run: bool = False,
-            agent: str | None = None) -> tuple[str, int]:
+            agent: str | None = None,
+            require_tailored: bool = True) -> tuple[str, int]:
     """Spawn an agent session for one job application.
 
     Returns:
@@ -399,17 +435,16 @@ def run_job(job: dict, port: int, worker_id: int = 0,
         'applied', 'expired', 'captcha', 'login_issue',
         'failed:reason', or 'skipped'.
     """
-    # Read tailored resume text
-    resume_path = job.get("tailored_resume_path")
-    txt_path = Path(resume_path).with_suffix(".txt") if resume_path else None
-    resume_text = ""
-    if txt_path and txt_path.exists():
-        resume_text = txt_path.read_text(encoding="utf-8")
+    resume_text, resume_source_path, resume_label = _resolve_resume_artifacts(
+        job, require_tailored=require_tailored
+    )
 
     # Build the prompt
     agent_prompt = prompt_mod.build_prompt(
         job=job,
-        tailored_resume=resume_text,
+        resume_text=resume_text,
+        resume_source_path=resume_source_path,
+        resume_label=resume_label,
         dry_run=dry_run,
     )
 
@@ -647,7 +682,8 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
                 target_url: str | None = None,
                 min_score: int = 7, headless: bool = False,
                 model: str = "sonnet", dry_run: bool = False,
-                agent: str | None = None) -> tuple[int, int]:
+                agent: str | None = None,
+                require_tailored: bool = True) -> tuple[int, int]:
     """Run jobs sequentially until limit is reached or queue is empty.
 
     Args:
@@ -677,7 +713,7 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
                      last_action="waiting for job", actions=0)
 
         job = acquire_job(target_url=target_url, min_score=min_score,
-                          worker_id=worker_id)
+                          worker_id=worker_id, require_tailored=require_tailored)
         if not job:
             if not continuous:
                 add_event(f"[W{worker_id}] Queue empty")
@@ -702,7 +738,8 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
 
             result, duration_ms = run_job(job, port=port, worker_id=worker_id,
                                             model=model, dry_run=dry_run,
-                                            agent=agent)
+                                            agent=agent,
+                                            require_tailored=require_tailored)
 
             if result == "skipped":
                 release_lock(job["url"])
@@ -754,7 +791,8 @@ def main(limit: int = 1, target_url: str | None = None,
          min_score: int = 7, headless: bool = False, model: str = "sonnet",
          dry_run: bool = False, continuous: bool = False,
          poll_interval: int = 60, workers: int = 1,
-         agent: str | None = None) -> None:
+         agent: str | None = None,
+         require_tailored: bool = True) -> None:
     """Launch the apply pipeline.
 
     Args:
@@ -768,6 +806,7 @@ def main(limit: int = 1, target_url: str | None = None,
         poll_interval: Seconds between DB polls when queue is empty.
         workers: Number of parallel workers (default 1).
         agent: Agent backend override.
+        require_tailored: If False, apply the base resume without tailoring.
     """
     global POLL_INTERVAL
     POLL_INTERVAL = poll_interval
@@ -840,6 +879,7 @@ def main(limit: int = 1, target_url: str | None = None,
                     model=model,
                     dry_run=dry_run,
                     agent=agent,
+                    require_tailored=require_tailored,
                 )
             else:
                 # Multi-worker — distribute limit across workers
@@ -864,6 +904,7 @@ def main(limit: int = 1, target_url: str | None = None,
                             model=model,
                             dry_run=dry_run,
                             agent=agent,
+                            require_tailored=require_tailored,
                         ): i
                         for i in range(workers)
                     }
