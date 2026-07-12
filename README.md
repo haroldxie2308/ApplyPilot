@@ -24,6 +24,10 @@ https://github.com/user-attachments/assets/7ee3417f-43d4-4245-9952-35df1e77f2df
 
 ApplyPilot is a 6-stage autonomous job application pipeline. It discovers jobs across 5+ boards, scores them against your resume with AI, tailors your resume per job, writes cover letters, and **submits applications for you**. It navigates forms, uploads documents, answers screening questions, all hands-free.
 
+### Library Integration
+
+For a host application that already owns job discovery and resume artifacts, use `applypilot.library.apply_one(...)`. It accepts one job URL plus paired same-stem resume `.pdf` and `.txt` files, and runs ApplyPilot's browser and agent pipeline without requiring a job record in ApplyPilot's database. Set `dry_run=True` to fill without submitting.
+
 Three commands. That's it.
 
 ```bash
