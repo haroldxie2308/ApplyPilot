@@ -1,5 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
+import subprocess
+import sys
 
 from applypilot import library
 
@@ -42,3 +44,21 @@ def test_apply_one_runs_external_job_without_database(monkeypatch, tmp_path: Pat
     assert result.duration_ms == 321
     assert calls["job"]["tailored_resume_path"] == str(resume_pdf)
     assert calls["run"]["dry_run"] is True
+
+
+def test_library_imports_from_a_worker_thread():
+    script = """
+import threading
+errors = []
+def load():
+    try:
+        import applypilot.library
+    except Exception as exc:
+        errors.append(repr(exc))
+thread = threading.Thread(target=load)
+thread.start()
+thread.join()
+assert not errors, errors
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr or result.stdout
