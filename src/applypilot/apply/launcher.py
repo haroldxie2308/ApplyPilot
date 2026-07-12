@@ -232,7 +232,9 @@ def _resolve_resume_artifacts(job: dict, require_tailored: bool) -> tuple[str, P
         if not src_pdf.exists():
             raise FileNotFoundError(f"Tailored resume PDF not found: {src_pdf}")
 
-        return src_txt.read_text(encoding="utf-8"), src_txt, "tailored resume"
+        # Use the text sibling for agent context, but upload the already-built
+        # PDF rather than asking the prompt layer to render text again.
+        return src_txt.read_text(encoding="utf-8"), src_pdf, "tailored resume"
 
     resume_text = load_resume_text()
     if config.RESUME_PATH.exists():

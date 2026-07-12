@@ -9,7 +9,7 @@ from typing import Any
 
 from applypilot import config
 from applypilot.agent import get_agent_backend
-from applypilot.apply.chrome import cleanup_worker, launch_chrome
+from applypilot.apply.chrome import cdp_available, cleanup_worker, launch_chrome
 from applypilot.apply.launcher import BASE_CDP_PORT, run_job
 
 
@@ -40,12 +40,17 @@ def apply_one(
     model: str | None = None,
     dry_run: bool = True,
     headless: bool = False,
+    chrome_profile_dir: str | Path | None = None,
+    reuse_existing_browser: bool = False,
 ) -> ApplyResult:
     """Run ApplyPilot against one externally supplied job.
 
     The caller provides paired ``.pdf`` and ``.txt`` resume artifacts. ApplyPilot
-    keeps responsibility for its own profile, browser isolation, agent backend,
-    form completion, and optional final submission.
+    keeps responsibility for its own profile, browser lifecycle, agent backend,
+    form completion, and optional final submission. ``chrome_profile_dir`` lets
+    an embedding application supply a persistent, user-authenticated profile.
+    Set ``reuse_existing_browser`` only for a browser already started with the
+    matching DevTools port.
     """
     resume_pdf = Path(resume_pdf).expanduser().resolve()
     resume_text = Path(resume_text).expanduser().resolve()
@@ -77,7 +82,20 @@ def apply_one(
             "cover_letter_path": None,
         }
 
-        chrome_process = launch_chrome(worker_id=0, port=port, headless=headless)
+        chrome_process = None
+        if reuse_existing_browser:
+            if not cdp_available(port):
+                raise RuntimeError(
+                    f"No controllable Chrome session is available on port {port}. "
+                    "Open the JobCraver LinkedIn profile first, then retry."
+                )
+        else:
+            chrome_process = launch_chrome(
+                worker_id=0,
+                port=port,
+                headless=headless,
+                profile_dir=chrome_profile_dir,
+            )
         try:
             status, duration_ms = run_job(
                 job,
@@ -89,7 +107,8 @@ def apply_one(
                 require_tailored=True,
             )
         finally:
-            cleanup_worker(worker_id=0, process=chrome_process)
+            if chrome_process is not None:
+                cleanup_worker(worker_id=0, process=chrome_process)
     finally:
         if previous_backend is None:
             os.environ.pop("APPLYPILOT_AGENT", None)

@@ -6,11 +6,14 @@ worker profile setup/cloning, and cross-platform process cleanup.
 
 import json
 import logging
+import os
 import platform
 import shutil
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from applypilot import config
@@ -23,6 +26,15 @@ BASE_CDP_PORT = 9222
 # Track Chrome processes per worker for cleanup
 _chrome_procs: dict[int, subprocess.Popen] = {}
 _chrome_lock = threading.Lock()
+
+
+def cdp_available(port: int) -> bool:
+    """Return whether Chrome exposes a usable DevTools endpoint on ``port``."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as response:
+            return response.status == 200
+    except (urllib.error.URLError, TimeoutError):
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -186,14 +198,32 @@ def _suppress_restore_nag(profile_dir: Path) -> None:
 # Chrome launch / kill
 # ---------------------------------------------------------------------------
 
+def _ensure_profile_is_available(profile_dir: Path) -> None:
+    """Reject a profile already owned by another Chrome instance.
+
+    Chrome cannot reliably expose a remote-debugging endpoint when it reuses
+    an already-open profile. Starting a second process would silently attach
+    to the existing browser instead, leaving the agent without browser control.
+    """
+    # ``SingletonLock`` is a symlink on macOS. Use lexists so broken links are
+    # still detected instead of letting Chrome silently exit.
+    if os.path.lexists(profile_dir / "SingletonLock"):
+        raise RuntimeError(
+            f"Chrome profile is already open: {profile_dir}. Close that Chrome window "
+            "before starting ApplyPilot, then retry."
+        )
+
+
 def launch_chrome(worker_id: int, port: int | None = None,
-                  headless: bool = False) -> subprocess.Popen:
+                  headless: bool = False, profile_dir: str | Path | None = None) -> subprocess.Popen:
     """Launch a Chrome instance with remote debugging for a worker.
 
     Args:
         worker_id: Numeric worker identifier.
         port: CDP port. Defaults to BASE_CDP_PORT + worker_id.
         headless: Run Chrome in headless mode (no visible window).
+        profile_dir: Optional persistent Chrome user-data directory. When
+            omitted, use ApplyPilot's isolated worker profile.
 
     Returns:
         subprocess.Popen handle for the Chrome process.
@@ -201,20 +231,25 @@ def launch_chrome(worker_id: int, port: int | None = None,
     if port is None:
         port = BASE_CDP_PORT + worker_id
 
-    profile_dir = setup_worker_profile(worker_id)
+    if profile_dir is None:
+        resolved_profile_dir = setup_worker_profile(worker_id)
+    else:
+        resolved_profile_dir = Path(profile_dir).expanduser().resolve()
+        resolved_profile_dir.mkdir(parents=True, exist_ok=True)
+        _ensure_profile_is_available(resolved_profile_dir)
 
     # Kill any zombie Chrome from a previous run on this port
     _kill_on_port(port)
 
     # Patch preferences to suppress restore nag
-    _suppress_restore_nag(profile_dir)
+    _suppress_restore_nag(resolved_profile_dir)
 
     chrome_exe = config.get_chrome_path()
 
     cmd = [
         chrome_exe,
         f"--remote-debugging-port={port}",
-        f"--user-data-dir={profile_dir}",
+        f"--user-data-dir={resolved_profile_dir}",
         "--profile-directory=Default",
         "--no-first-run",
         "--no-default-browser-check",
@@ -245,8 +280,20 @@ def launch_chrome(worker_id: int, port: int | None = None,
     with _chrome_lock:
         _chrome_procs[worker_id] = proc
 
-    # Give Chrome time to start and open the debug port
-    time.sleep(3)
+    # Chrome may return a successful process launch while immediately handing
+    # off to another profile instance. Require the actual DevTools endpoint.
+    for _ in range(30):
+        if cdp_available(port):
+            break
+        if proc.poll() is not None:
+            raise RuntimeError(
+                f"Chrome exited before exposing DevTools on port {port}. "
+                "Close the browser using this profile and try again."
+            )
+        time.sleep(0.2)
+    else:
+        cleanup_worker(worker_id, proc)
+        raise RuntimeError(f"Chrome did not expose DevTools on port {port}.")
     logger.info("[worker-%d] Chrome started on port %d (pid %d)",
                 worker_id, port, proc.pid)
     return proc
