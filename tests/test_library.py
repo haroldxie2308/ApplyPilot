@@ -228,7 +228,40 @@ def test_result_parser_uses_final_marker():
     assert launcher._last_result_marker(output) == "LOGIN_ISSUE"
 
 
-def test_full_prompt_never_creates_employer_accounts(monkeypatch, tmp_path: Path):
+def test_full_prompt_allows_configured_employer_account_registration(monkeypatch, tmp_path: Path):
+    profile = {
+        "personal": {
+            "full_name": "Candidate Name",
+            "email": "candidate@example.com",
+            "password": "not-a-real-password",
+            "phone": "123",
+            "city": "Singapore",
+        },
+        "work_authorization": {},
+        "compensation": {"salary_expectation": "100000"},
+        "experience": {},
+        "availability": {},
+        "eeo_voluntary": {},
+    }
+    resume = tmp_path / "resume.pdf"
+    resume.write_bytes(b"%PDF-1.4")
+    monkeypatch.setattr(prompt.config, "load_profile", lambda: profile)
+    monkeypatch.setattr(prompt.config, "load_search_config", lambda: {})
+    built = prompt.build_prompt(
+        job={"url": "https://example.com/job", "title": "Engineer", "site": "Example", "fit_score": 10},
+        resume_text="Resume",
+        resume_source_path=resume,
+        resume_label="tailored resume",
+        dry_run=True,
+    )
+
+    assert "register with the configured employer email and password" in built
+    assert "Employer ATS email: candidate@example.com" in built
+    assert "Employer ATS password: not-a-real-password" in built
+    assert "Do not create accounts on SSO providers" in built
+
+
+def test_full_prompt_disables_registration_without_password(monkeypatch, tmp_path: Path):
     profile = {
         "personal": {"full_name": "Candidate Name", "email": "candidate@example.com", "phone": "123", "city": "Singapore"},
         "work_authorization": {},
@@ -249,8 +282,7 @@ def test_full_prompt_never_creates_employer_accounts(monkeypatch, tmp_path: Path
         dry_run=True,
     )
 
-    assert "Do NOT create an account" in built
-    assert "Try sign up with same" not in built
+    assert "No employer account password is configured" in built
 
 
 def test_cleanup_only_kills_tracked_chrome(monkeypatch):

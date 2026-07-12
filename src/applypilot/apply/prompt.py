@@ -92,6 +92,20 @@ def _build_profile_summary(profile: dict) -> str:
     return "\n".join(lines)
 
 
+def _build_account_credentials(profile: dict) -> str:
+    """Provide configured ATS credentials without adding them to the profile summary."""
+    personal = profile.get("personal", {})
+    email = str(personal.get("email", "")).strip()
+    password = str(personal.get("password", ""))
+    if not email or not password:
+        return "No employer account password is configured. Do not register an account."
+    return (
+        f"Employer ATS email: {email}\n"
+        f"Employer ATS password: {password}\n"
+        "Use these only on the employer's own ATS account form inside this job application."
+    )
+
+
 def _build_location_check(profile: dict, search_config: dict) -> str:
     """Build the location eligibility check section of the prompt.
 
@@ -494,6 +508,7 @@ def build_prompt(
 
     # --- Build all prompt sections ---
     profile_summary = _build_profile_summary(profile)
+    account_credentials = _build_account_credentials(profile)
     location_check = _build_location_check(profile, search_config)
     salary_section = _build_salary_section(profile)
     screening_section = _build_screening_section(profile)
@@ -555,6 +570,9 @@ Cover Letter PDF (upload if asked): {cl_upload_path or "N/A"}
 == APPLICANT PROFILE ==
 {profile_summary}
 
+== EMPLOYER ACCOUNT CREDENTIALS ==
+{account_credentials}
+
 == YOUR MISSION ==
 Submit a complete, accurate application. Use the profile and resume as source data -- adapt to fit each form's format.
 
@@ -590,11 +608,13 @@ stop for manual handoff rather than bypassing security controls or verification.
 5. Login wall?
    5a. FIRST: check the URL. If you landed on {', '.join(blocked_sso)}, or any SSO/OAuth page -> STOP. Output RESULT:FAILED:sso_required. Do NOT try to sign in to Google/Microsoft/SSO.
    5b. Check for popups. Run browser_tabs action "list". If a new tab/window appeared (login popup), switch to it with browser_tabs action "select". Check the URL there too -- if it's SSO -> RESULT:FAILED:sso_required.
-   5c. Regular login form (employer's own site)? Use credentials only if they are already present in the candidate profile.
+   5c. Regular login form (employer's own ATS)? Use the EMPLOYER ACCOUNT CREDENTIALS below if they are configured.
    5d. After clicking Login/Sign-in: if any CAPTCHA or verification appears, output RESULT:CAPTCHA and stop.
-   5e. Sign in failed, an account does not exist, or the site asks to create an account? Output RESULT:LOGIN_ISSUE. Do NOT create an account, reset a password, or use email verification.
-   5f. After login, run browser_tabs action "list" again. Switch back to the application tab if needed.
-   5g. All failed? Output RESULT:LOGIN_ISSUE. Do not loop.
+   5e. If the employer ATS says an account does not exist and offers Create Account/Sign Up inside this application flow, register with the configured employer email and password. Fill password confirmation when requested and submit the registration form.
+   5f. After registration, if email verification, MFA, phone verification, CAPTCHA, or a security challenge appears, output RESULT:LOGIN_ISSUE or RESULT:CAPTCHA as appropriate. Do not bypass or guess verification.
+   5g. Do not create accounts on SSO providers, job boards, talent networks, or unrelated profile-builder sites. If no employer credentials are configured, output RESULT:LOGIN_ISSUE.
+   5h. After login or registration, run browser_tabs action "list" again. Switch back to the application tab if needed.
+   5i. All failed? Output RESULT:LOGIN_ISSUE. Do not loop.
 6. Upload resume. ALWAYS upload fresh -- delete any existing resume first, then browser_file_upload with the PDF path above. This is the tailored resume for THIS job. Non-negotiable.
 7. Upload cover letter if there's a field for it. Text field -> paste the cover letter text. File upload -> use the cover letter PDF path.
 8. Check ALL pre-filled fields. ATS systems parse your resume and auto-fill -- it's often WRONG.
