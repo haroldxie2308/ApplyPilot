@@ -46,6 +46,15 @@ def _load_blocked():
     from applypilot.config import load_blocked_sites
     return load_blocked_sites()
 
+
+def _last_result_marker(output: str) -> str | None:
+    """Return the final agent result marker, not an earlier plan/example."""
+    markers = re.findall(
+        r"RESULT:(APPLIED|EXPIRED|CAPTCHA|LOGIN_ISSUE|FAILED(?::[^\s]+)?)",
+        output,
+    )
+    return markers[-1] if markers else None
+
 # How often to poll the DB when the queue is empty (seconds)
 POLL_INTERVAL = config.DEFAULTS["poll_interval"]
 
@@ -600,33 +609,26 @@ def run_job(job: dict, port: int, worker_id: int = 0,
         def _clean_reason(s: str) -> str:
             return re.sub(r'[*`"]+$', '', s).strip()
 
-        for result_status in ["APPLIED", "EXPIRED", "CAPTCHA", "LOGIN_ISSUE"]:
-            if f"RESULT:{result_status}" in output:
-                add_event(f"[W{worker_id}] {result_status} ({elapsed}s): {job['title'][:30]}")
-                update_state(worker_id, status=result_status.lower(),
-                             last_action=f"{result_status} ({elapsed}s)")
-                return result_status.lower(), duration_ms
+        marker = _last_result_marker(output)
+        if marker in {"APPLIED", "EXPIRED", "CAPTCHA", "LOGIN_ISSUE"}:
+            add_event(f"[W{worker_id}] {marker} ({elapsed}s): {job['title'][:30]}")
+            update_state(worker_id, status=marker.lower(),
+                         last_action=f"{marker} ({elapsed}s)")
+            return marker.lower(), duration_ms
 
-        if "RESULT:FAILED" in output:
-            for out_line in output.split("\n"):
-                if "RESULT:FAILED" in out_line:
-                    reason = (
-                        out_line.split("RESULT:FAILED:")[-1].strip()
-                        if ":" in out_line[out_line.index("FAILED") + 6:]
-                        else "unknown"
-                    )
-                    reason = _clean_reason(reason)
-                    PROMOTE_TO_STATUS = {"captcha", "expired", "login_issue"}
-                    if reason in PROMOTE_TO_STATUS:
-                        add_event(f"[W{worker_id}] {reason.upper()} ({elapsed}s): {job['title'][:30]}")
-                        update_state(worker_id, status=reason,
-                                     last_action=f"{reason.upper()} ({elapsed}s)")
-                        return reason, duration_ms
-                    add_event(f"[W{worker_id}] FAILED ({elapsed}s): {reason[:30]}")
-                    update_state(worker_id, status="failed",
-                                 last_action=f"FAILED: {reason[:25]}")
-                    return f"failed:{reason}", duration_ms
-            return "failed:unknown", duration_ms
+        if marker and marker.startswith("FAILED"):
+            reason = marker.split(":", 1)[1] if ":" in marker else "unknown"
+            reason = _clean_reason(reason)
+            PROMOTE_TO_STATUS = {"captcha", "expired", "login_issue"}
+            if reason in PROMOTE_TO_STATUS:
+                add_event(f"[W{worker_id}] {reason.upper()} ({elapsed}s): {job['title'][:30]}")
+                update_state(worker_id, status=reason,
+                             last_action=f"{reason.upper()} ({elapsed}s)")
+                return reason, duration_ms
+            add_event(f"[W{worker_id}] FAILED ({elapsed}s): {reason[:30]}")
+            update_state(worker_id, status="failed",
+                         last_action=f"FAILED: {reason[:25]}")
+            return f"failed:{reason}", duration_ms
 
         add_event(f"[W{worker_id}] NO RESULT ({elapsed}s)")
         update_state(worker_id, status="failed", last_action=f"no result ({elapsed}s)")

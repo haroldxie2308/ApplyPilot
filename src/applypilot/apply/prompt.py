@@ -584,8 +584,8 @@ stop for manual handoff rather than bypassing security controls or verification.
 2. browser_snapshot to read the page. If a CAPTCHA or verification challenge appears, output RESULT:CAPTCHA and stop.
 3. LOCATION CHECK. Read the page for location info. If not eligible, output RESULT and stop.
 4. Find and click the Apply button. If email-only (page says "email resume to X"):
-   - send_email with subject "Application for {job['title']} -- {display_name}", body = 2-3 sentence pitch + contact info, attach resume PDF: ["{pdf_path}"]
-   - Output RESULT:APPLIED. Done.
+   - Do NOT send an email or transmit the resume. Output RESULT:FAILED:email_only_manual and stop.
+   - The host application must present the recipient and a draft for the user to review manually.
    After clicking Apply: browser_snapshot. If a CAPTCHA or verification challenge appears, output RESULT:CAPTCHA and stop.
 5. Login wall?
    5a. FIRST: check the URL. If you landed on {', '.join(blocked_sso)}, or any SSO/OAuth page -> STOP. Output RESULT:FAILED:sso_required. Do NOT try to sign in to Google/Microsoft/SSO.

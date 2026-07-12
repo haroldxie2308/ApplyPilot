@@ -222,6 +222,12 @@ def test_prompt_requires_manual_captcha_handoff():
     assert "CapSolver" not in section
 
 
+def test_result_parser_uses_final_marker():
+    output = "Plan: RESULT:APPLIED\nFinal assessment: RESULT:LOGIN_ISSUE"
+
+    assert launcher._last_result_marker(output) == "LOGIN_ISSUE"
+
+
 def test_full_prompt_never_creates_employer_accounts(monkeypatch, tmp_path: Path):
     profile = {
         "personal": {"full_name": "Candidate Name", "email": "candidate@example.com", "phone": "123", "city": "Singapore"},
