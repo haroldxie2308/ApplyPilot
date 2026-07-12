@@ -148,6 +148,38 @@ def test_apply_one_uses_requested_devtools_port(monkeypatch, tmp_path: Path):
     assert calls["run"]["port"] == 9223
 
 
+def test_existing_browser_error_names_requested_session(monkeypatch, tmp_path: Path):
+    resume_pdf = tmp_path / "resume.pdf"
+    resume_pdf.write_bytes(b"%PDF-1.4")
+    resume_text = tmp_path / "resume.txt"
+    resume_text.write_text("Resume text", encoding="utf-8")
+
+    monkeypatch.setattr(library.config, "check_tier", lambda *_: None)
+    monkeypatch.setattr(library.config, "load_profile", lambda: {})
+    monkeypatch.setattr(library.config, "ensure_dirs", lambda: None)
+    monkeypatch.setattr(library, "get_agent_backend", lambda *_args, **_kwargs: SimpleNamespace(name="codex", model="gpt-test"))
+    monkeypatch.setattr(library, "cdp_available", lambda _port: False)
+
+    try:
+        library.apply_one(
+            url="https://example.com/jobs/1",
+            title="Engineer",
+            company="Example Co",
+            location="Singapore",
+            description="Build services.",
+            resume_pdf=resume_pdf,
+            resume_text=resume_text,
+            reuse_existing_browser=True,
+            cdp_port=9223,
+            managed_browser_label="Managed system Chrome",
+        )
+    except RuntimeError as exc:
+        assert "Managed system Chrome" in str(exc)
+        assert "9223" in str(exc)
+    else:
+        raise AssertionError("expected an unavailable browser error")
+
+
 def test_library_imports_from_a_worker_thread():
     script = """
 import threading

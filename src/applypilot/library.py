@@ -43,6 +43,7 @@ def apply_one(
     chrome_profile_dir: str | Path | None = None,
     reuse_existing_browser: bool = False,
     cdp_port: int = BASE_CDP_PORT,
+    managed_browser_label: str = "managed browser",
 ) -> ApplyResult:
     """Run ApplyPilot against one externally supplied job.
 
@@ -52,7 +53,8 @@ def apply_one(
     an embedding application supply a persistent, user-authenticated profile.
     Set ``reuse_existing_browser`` only for a browser already started with the
     matching DevTools port. ``cdp_port`` lets an embedding application keep
-    several explicitly managed browser sessions separate.
+    several explicitly managed browser sessions separate. ``managed_browser_label``
+    is used only to give the user an actionable connection error.
     """
     resume_pdf = Path(resume_pdf).expanduser().resolve()
     resume_text = Path(resume_text).expanduser().resolve()
@@ -88,8 +90,8 @@ def apply_one(
         if reuse_existing_browser:
             if not cdp_available(port):
                 raise RuntimeError(
-                    f"No controllable Chrome session is available on port {port}. "
-                    "Open the JobCraver LinkedIn profile first, then retry."
+                    f"No controllable {managed_browser_label} session is available on port {port}. "
+                    f"Start {managed_browser_label} first, then retry."
                 )
         else:
             chrome_process = launch_chrome(
