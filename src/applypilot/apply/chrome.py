@@ -314,10 +314,7 @@ def cleanup_worker(worker_id: int, process: subprocess.Popen | None) -> None:
 
 
 def kill_all_chrome() -> None:
-    """Kill all Chrome instances and any port zombies.
-
-    Called during graceful shutdown to ensure no orphan Chrome processes.
-    """
+    """Kill Chrome instances launched and tracked by ApplyPilot only."""
     with _chrome_lock:
         procs = dict(_chrome_procs)
         _chrome_procs.clear()
@@ -325,10 +322,6 @@ def kill_all_chrome() -> None:
     for wid, proc in procs.items():
         if proc.poll() is None:
             _kill_process_tree(proc.pid)
-        _kill_on_port(BASE_CDP_PORT + wid)
-
-    # Sweep base port in case of zombies
-    _kill_on_port(BASE_CDP_PORT)
 
 
 def reset_worker_dir(worker_id: int) -> Path:
@@ -351,9 +344,10 @@ def reset_worker_dir(worker_id: int) -> Path:
 
 
 def cleanup_on_exit() -> None:
-    """Atexit handler: kill all Chrome processes and sweep CDP ports.
+    """Atexit handler: kill only Chrome processes owned by ApplyPilot.
 
-    Register this with atexit.register() at application startup.
+    This must not sweep CDP ports because embedding applications may expose
+    their own persistent browser session on the same port.
     """
     with _chrome_lock:
         procs = dict(_chrome_procs)
@@ -362,7 +356,3 @@ def cleanup_on_exit() -> None:
     for wid, proc in procs.items():
         if proc.poll() is None:
             _kill_process_tree(proc.pid)
-        _kill_on_port(BASE_CDP_PORT + wid)
-
-    # Sweep base port for any orphan
-    _kill_on_port(BASE_CDP_PORT)

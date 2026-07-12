@@ -6,6 +6,7 @@ import sys
 from applypilot import library
 from applypilot.apply import launcher
 from applypilot.apply import prompt
+from applypilot.apply import chrome
 
 
 def test_apply_one_runs_external_job_without_database(monkeypatch, tmp_path: Path):
@@ -178,3 +179,20 @@ def test_full_prompt_never_creates_employer_accounts(monkeypatch, tmp_path: Path
 
     assert "Do NOT create an account" in built
     assert "Try sign up with same" not in built
+
+
+def test_cleanup_only_kills_tracked_chrome(monkeypatch):
+    class Process:
+        pid = 123
+
+        def poll(self):
+            return None
+
+    tracked = Process()
+    monkeypatch.setattr(chrome, "_chrome_procs", {0: tracked})
+    killed = []
+    monkeypatch.setattr(chrome, "_kill_process_tree", lambda pid: killed.append(pid))
+
+    chrome.cleanup_on_exit()
+
+    assert killed == [123]
