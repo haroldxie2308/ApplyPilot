@@ -114,6 +114,40 @@ def test_apply_one_reuses_existing_browser_without_launching(monkeypatch, tmp_pa
     assert calls["port"] == 9222
 
 
+def test_apply_one_uses_requested_devtools_port(monkeypatch, tmp_path: Path):
+    resume_pdf = tmp_path / "resume.pdf"
+    resume_pdf.write_bytes(b"%PDF-1.4")
+    resume_text = tmp_path / "resume.txt"
+    resume_text.write_text("Resume text", encoding="utf-8")
+    calls = {}
+
+    monkeypatch.setattr(library.config, "check_tier", lambda *_: None)
+    monkeypatch.setattr(library.config, "load_profile", lambda: {})
+    monkeypatch.setattr(library.config, "ensure_dirs", lambda: None)
+    monkeypatch.setattr(library, "get_agent_backend", lambda *_args, **_kwargs: SimpleNamespace(name="codex", model="gpt-test"))
+    monkeypatch.setattr(library, "cdp_available", lambda port: calls.setdefault("cdp", port) == 9223)
+    def fake_run(_job, **kwargs):
+        calls["run"] = kwargs
+        return "applied", 1
+
+    monkeypatch.setattr(library, "run_job", fake_run)
+
+    library.apply_one(
+        url="https://www.linkedin.com/jobs/view/1",
+        title="Engineer",
+        company="Example Co",
+        location="Singapore",
+        description="Build services.",
+        resume_pdf=resume_pdf,
+        resume_text=resume_text,
+        reuse_existing_browser=True,
+        cdp_port=9223,
+    )
+
+    assert calls["cdp"] == 9223
+    assert calls["run"]["port"] == 9223
+
+
 def test_library_imports_from_a_worker_thread():
     script = """
 import threading

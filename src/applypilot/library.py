@@ -42,6 +42,7 @@ def apply_one(
     headless: bool = False,
     chrome_profile_dir: str | Path | None = None,
     reuse_existing_browser: bool = False,
+    cdp_port: int = BASE_CDP_PORT,
 ) -> ApplyResult:
     """Run ApplyPilot against one externally supplied job.
 
@@ -50,7 +51,8 @@ def apply_one(
     form completion, and optional final submission. ``chrome_profile_dir`` lets
     an embedding application supply a persistent, user-authenticated profile.
     Set ``reuse_existing_browser`` only for a browser already started with the
-    matching DevTools port.
+    matching DevTools port. ``cdp_port`` lets an embedding application keep
+    several explicitly managed browser sessions separate.
     """
     resume_pdf = Path(resume_pdf).expanduser().resolve()
     resume_text = Path(resume_text).expanduser().resolve()
@@ -69,7 +71,7 @@ def apply_one(
         config.load_profile()
         config.ensure_dirs()
 
-        port = BASE_CDP_PORT
+        port = cdp_port
         job: dict[str, Any] = {
             "url": url,
             "application_url": url,
